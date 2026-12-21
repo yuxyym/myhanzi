@@ -1,0 +1,43 @@
+name: Update dictionary
+
+# Checks CC-CEDICT every day. If the published release differs from the one in production D1,
+# it is downloaded, parsed, validated, loaded into the idle D1 slot, verified, and activated.
+# If nothing changed (HTTP 304 or identical SHA-256) the job finishes in seconds and writes nothing.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Re-import even if the release is unchanged (skips the entry-count guard)'
+        type: boolean
+        default: false
+
+# Never run two imports at once (a second run would try to rewrite the slot being activated).
+concurrency:
+  group: dictionary-import
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Unit tests (parser and SQL generation must pass before touching production)
+        run: npm test
+      - name: Import into production D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # Optional: override the download URL
+          CEDICT_URL: ${{ vars.CEDICT_URL }}
+        run: node scripts/import-cedict.mjs --remote ${{ github.event.inputs.force == 'true' && '--force' || '' }}

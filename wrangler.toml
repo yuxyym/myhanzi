@@ -1,0 +1,12 @@
+name = "myhanzi"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+
+[assets]
+directory = "./web"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "myhanzi"
+database_id = "7c7a4647-e9b8-4242-b3d5-f0487a5beb93"

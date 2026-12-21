@@ -1,0 +1,27 @@
+{
+  "name": "myhanzi",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A Chinese-English dictionary on Cloudflare Pages, Workers and D1, built from CC-CEDICT.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "vendor": "node scripts/vendor.mjs",
+    "db:import": "node scripts/import-cedict.mjs --local",
+    "db:import:remote": "node scripts/import-cedict.mjs --remote",
+    "db:rollback": "node scripts/rollback.mjs --local",
+    "db:rollback:remote": "node scripts/rollback.mjs --remote",
+    "dev": "wrangler dev --persist-to .wrangler/state",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "bootstrap": "^5.3.9",
+    "hanzi-writer": "^3.7.3",
+    "hanzi-writer-data": "^2.0.1",
+    "playwright-core": "^1.50.0",
+    "wrangler": "^4.0.0"
+  }
+}
