@@ -32,11 +32,14 @@
 					</button>
 					<ul class="dropdown-menu dropdown-menu-end">
 						<li><a class="dropdown-item" href="/tools/chinese-input.html">Chinese Input</a></li>
+						<li><a class="dropdown-item" href="/tools/convert-st.html">Simplified / Traditional</a></li>
+						<li><a class="dropdown-item" href="/tools/convert-pinyin.html">Characters to Pinyin</a></li>
 					</ul>
 				</div>
 			</div>
 		</nav>
 		<main class="container py-4">
+			<h1 class="h3 mb-3">Chinese Pinyin Input</h1>
 			<textarea id="chinese-input" class="form-control" placeholder="Type pinyin here..."></textarea>
 		</main>
 		<footer class="container text-center text-body-secondary small py-4 border-top">
@@ -47,6 +50,15 @@
 		</footer>
 		<script src="/vendor/bootstrap.bundle.min.js"></script>
 		<script src="/vendor/ime.js"></script>
-		<script src="/js/chinese-input.js"></script>
+		<script>
+			chineseInput('textarea#chinese-input', {
+				active: true,
+				allowHide: true,
+				input: {
+					initial: 'simplified',
+					allowChange: true,
+				},
+			});
+		</script>
 	</body>
 </html>

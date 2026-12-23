@@ -1,4 +1,5 @@
 import { search, getWord, getChar } from './queries.js';
+import { convert, toPinyin } from './convert.js';
 
 const DEFAULT_STATE_TTL_MS = 30_000;
 const ttl = (env) => Number(env.STATE_TTL_MS ?? DEFAULT_STATE_TTL_MS);
@@ -60,6 +61,16 @@ async function route(request, env, state) {
     const q = (url.searchParams.get('q') || '').trim();
     if (q.length > 100) throw new HttpError(400, 'query_too_long', 'Query is limited to 100 characters.');
     return { body: await search(env.DB, state.slot, q, clampInt(url.searchParams.get('limit'), 20, 1, 50)) };
+  }
+  if (path === '/api/convert' || path === '/api/pinyin') {
+    const q = (url.searchParams.get('q') || '').normalize('NFC');
+    if (!q.trim()) throw new HttpError(400, 'missing_query', 'Add some text in q.');
+    if ([...q].length > 100) throw new HttpError(400, 'query_too_long', 'Query is limited to 100 characters.');
+    if (path === '/api/pinyin') return { body: await toPinyin(env.DB, state.slot, q) };
+
+    const to = url.searchParams.get('to');
+    if (to !== 'traditional' && to !== 'simplified') throw new HttpError(400, 'bad_to', 'to must be traditional or simplified.');
+    return { body: await convert(env.DB, state.slot, q, to) };
   }
   let m;
   if ((m = /^\/api\/word\/(.+)$/.exec(path))) {

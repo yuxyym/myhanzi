@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+    <head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>Simplified and traditional converter — myhanzi</title>
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+		<link rel="stylesheet" href="/vendor/bootstrap.min.css">
+		<link rel="stylesheet" href="/css/style.css">
+		<link rel="stylesheet" href="/vendor/ime.css">
+		<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+		<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+		<link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png">
+		<link rel="manifest" href="/site.webmanifest">
+		<link rel="preconnect" href="https://fonts.googleapis.com">
+		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+		<link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&family=Noto+Sans+SC:wght@100..900&family=Noto+Sans+TC:wght@100..900&display=swap" rel="stylesheet">
+	</head>
+    <body>
+        <nav class="navbar bg-body border-bottom">
+			<div class="container flex-nowrap gap-2">
+				<a class="navbar-brand fw-bold" href="/"><img src="/images/logotext.svg" alt="myhanzi" height="30"></a>
+				<form class="d-flex flex-grow-1" action="/" method="get" role="search">
+					<div class="input-group">
+						<input id="q" name="q" type="search" class="form-control" placeholder="Search hanzi, pinyin or English" aria-label="Search the dictionary" autocapitalize="none" autocorrect="off" spellcheck="false">
+						<button class="btn btn-primary" type="submit">Search</button>
+					</div>
+				</form>
+				<div class="dropdown">
+					<button class="btn btn-outline-secondary dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
+						Tools
+					</button>
+					<ul class="dropdown-menu dropdown-menu-end">
+						<li><a class="dropdown-item" href="/tools/chinese-input.html">Chinese Input</a></li>
+						<li><a class="dropdown-item" href="/tools/convert-st.html">Simplified / Traditional</a></li>
+						<li><a class="dropdown-item" href="/tools/convert-pinyin.html">Characters to Pinyin</a></li>
+					</ul>
+				</div>
+			</div>
+		</nav>
+        <main class="container py-4">
+            <h1 class="h3 mb-3">Simplified and traditional converter</h1>
+            <label for="input" class="form-label">Chinese text</label>
+            <textarea id="input" class="form-control fs-5" rows="6" maxlength="2000" lang="zh"></textarea>
+            <div class="d-flex flex-wrap gap-2 my-3">
+                <button class="btn btn-primary run" type="button" data-to="traditional">To traditional</button>
+                <button class="btn btn-primary run" type="button" data-to="simplified">To simplified</button>
+                <button id="copy" class="btn btn-outline-secondary" type="button" disabled>Copy result</button>
+            </div>
+            <p id="status" class="text-danger" role="status"></p>
+            <div id="output" class="border rounded p-3 fs-5" style="white-space: pre-wrap; min-height: 8rem"></div>
+        </main>
+		<footer class="container text-center text-body-secondary small py-4 border-top">
+			<p class="mb-1">Dictionary data from <a href="https://cc-cedict.org/wiki/" rel="noopener">CC-CEDICT</a>, licensed under <a id="license-link" href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noopener">CC BY-SA 4.0</a><span id="release-info"></span>.</p>
+			<p class="mb-0">
+				by <a href="https://yux.one" target="_blank" rel="noopener noreferrer">yux</a>
+			</p>
+		</footer>
+        <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+        <script src="/js/text-tools.js"></script>
+        <script>
+            tool(async (text, button) => {
+                const replies = await callInChunks('/api/convert', text, { to: button.dataset.to });
+                const result = replies.map((r) => r.result).join('');
+                document.getElementById('output').textContent = result;
+                return result;
+            });
+        </script>
+    </body>
+</html>
