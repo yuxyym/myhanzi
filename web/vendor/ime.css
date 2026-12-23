@@ -1,0 +1,16 @@
+.cime-box {
+  position: absolute; z-index: 1001; background: #fff; color: #222;
+  border: 1px solid #ccc; border-radius: 6px; padding: 3px;
+  box-shadow: 0 4px 14px rgba(0,0,0,.2);
+  font: 16px/1.5 system-ui, sans-serif; white-space: nowrap; }
+.cime-box ol { display: flex; margin: 0; padding: 0; list-style: none; }
+.cime-box li { padding: 2px 8px; border-radius: 4px; cursor: pointer; }
+.cime-box b { font-weight: normal; font-size: 12px; opacity: .6; margin-right: 4px; }
+.cime-box .cime-current { background: #0a64d8; color: #fff; }
+.cime-loading ol { opacity: .45; }
+.cime-underline { position: absolute; z-index: 1000; height: 1px; background: #222; pointer-events: none; }
+.cime-mirror {
+  position: absolute; top: 0; left: -9999px; visibility: hidden;
+  box-sizing: content-box; overflow-wrap: break-word; }
+.cime-toolbar { font: 14px system-ui, sans-serif; color: #888; padding: 5px 0; }
+.cime-toolbar label { margin-right: 12px; }
