@@ -1,30 +1,27 @@
+// Undoes the last dictionary update using D1 Time Travel (remote only; 7 days of history on the free plan).
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { makeD1 } from './lib/d1.js';
 
-const { values } = parseArgs({ options: { local: { type: 'boolean' }, remote: { type: 'boolean' }, 'persist-to': { type: 'string', default: '.wrangler/state' } } });
-if (values.local === values.remote) {
-  console.error('Specify exactly one of --local or --remote.');
+const { values } = parseArgs({ options: { local: { type: 'boolean' }, remote: { type: 'boolean' }, 'persist-to': { type: 'string' } } });
+if (!values.remote || values.local) {
+  console.error('Rollback works with --remote only. For a local database, delete .wrangler/state and import again.');
   process.exit(1);
 }
-const sqlStr = (s) => `'${String(s).replace(/'/g, "''")}'`;
 try {
-  const d1 = makeD1({ remote: values.remote, persistTo: values['persist-to'] });
-  const rows = d1.query("SELECT value FROM meta WHERE key = 'state'");
+  const rows = makeD1({ remote: true }).query("SELECT value FROM meta WHERE key = 'state'");
   if (!rows.length) throw new Error('Nothing imported yet.');
-  const cur = JSON.parse(rows[0].value);
-  if (!cur.previous) throw new Error('There is no previous release to roll back to.');
-  const next = {
-    ...cur,
-    slot: cur.previous.slot,
-    sha256: cur.previous.sha256,
-    header: cur.previous.header,
-    entries: cur.previous.entries,
-    etag: null,
-    importedAt: new Date().toISOString(),
-    previous: { slot: cur.slot, sha256: cur.sha256, header: cur.header, entries: cur.entries },
-  };
-  d1.query(`INSERT OR REPLACE INTO meta(key, value) VALUES ('state', ${sqlStr(JSON.stringify(next))})`);
-  console.log(`Active release is now ${next.sha256.slice(0, 12)} (${next.header.date || 'unknown date'}) on slot "${next.slot}". Run again to roll forward.`);
+  const { restorePoint } = JSON.parse(rows[0].value);
+  if (!restorePoint) throw new Error('There is no update to roll back.');
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  console.log(`Restoring the database to ${restorePoint} ...`);
+  execFileSync(
+    process.execPath,
+    [path.join(root, 'node_modules/wrangler/bin/wrangler.js'), 'd1', 'time-travel', 'restore', 'DB', `--timestamp=${restorePoint}`],
+    { cwd: root, stdio: 'inherit' },
+  );
 } catch (err) {
   console.error(`Rollback failed: ${err.message}`);
   process.exit(1);

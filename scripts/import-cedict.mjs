@@ -4,12 +4,12 @@ import path from 'node:path';
 import os from 'node:os';
 import { parseCedict, validate, sha256 } from './lib/cedict.js';
 import { buildSlotSql } from './lib/sql.js';
+import { readEntries, diffEntries, buildSyncSql } from './lib/sync.js';
 import { makeD1 } from './lib/d1.js';
 import { decodeSource } from './lib/source.js';
-import { SLOTS, otherSlot, tables, META_SQL } from '../src/schema.js';
+import { SLOTS, tables, META_SQL } from '../src/schema.js';
 
 export const DEFAULT_SOURCE = 'https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.zip';
-const MIN_SECONDS_BETWEEN_FLIPS = 120;
 
 const { values: opts } = parseArgs({
   options: {
@@ -20,6 +20,7 @@ const { values: opts } = parseArgs({
     'dry-run': { type: 'boolean', default: false },
     'min-entries': { type: 'string', default: '100000' },
     'max-drop': { type: 'string', default: '0.05' },
+    'max-writes': { type: 'string', default: '50000' },
     'persist-to': { type: 'string', default: '.wrangler/state' },
   },
 });
@@ -27,6 +28,7 @@ const { values: opts } = parseArgs({
 const log = (...a) => console.log(...a);
 const summary = (line) => process.env.GITHUB_STEP_SUMMARY && appendFileSync(process.env.GITHUB_STEP_SUMMARY, line + '\n');
 const sqlStr = (s) => `'${String(s).replace(/'/g, "''")}'`;
+const stateSql = (state) => `INSERT OR REPLACE INTO meta(key, value) VALUES ('state', ${sqlStr(JSON.stringify(state))});`;
 
 async function download(source, previousEtag) {
   if (!/^https?:\/\//.test(source)) {
@@ -39,36 +41,36 @@ async function download(source, previousEtag) {
 }
 
 function readState(d1) {
-  d1.query(META_SQL.replace(/;$/, ''));
+  // Only create the table when it is missing, so an up-to-date run writes nothing.
+  if (!d1.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'").length) {
+    d1.query(META_SQL.replace(/;$/, ''));
+  }
   const rows = d1.query("SELECT value FROM meta WHERE key = 'state'");
   return rows.length ? JSON.parse(rows[0].value) : null;
 }
 
-function verifySlot(d1, slot, expected, sample) {
+function verifySlot(d1, slot, entries) {
   const t = tables(slot);
-  const match = sample.definitions[0].match(/[A-Za-z]{4,}/)?.[0];
-  const rows = d1.query(
-    `SELECT
-       (SELECT COUNT(*) FROM ${t.entries}) AS entries,
-       (SELECT COUNT(*) FROM ${t.fts}_docsize) AS fts_docs,
-       (SELECT COUNT(*) FROM ${t.chars}) AS char_rows,
-       (SELECT COUNT(*) FROM ${t.entries} WHERE id = ${sample.id} AND simplified = ${sqlStr(sample.simplified)} AND pinyin = ${sqlStr(sample.pinyin)}) AS sample_ok,
-       (SELECT COUNT(*) FROM ${t.entries} WHERE id IN (SELECT rowid FROM ${t.fts} WHERE ${t.fts} MATCH ${sqlStr(`"${match || 'x'}"`)})) AS fts_hits`,
-  );
-  const r = rows[0];
-  const problems = [];
-  if (r.entries !== expected.entries) problems.push(`entries: expected ${expected.entries}, found ${r.entries}`);
-  if (r.fts_docs !== expected.entries) problems.push(`FTS documents: expected ${expected.entries}, found ${r.fts_docs}`);
-  if (r.char_rows !== expected.charRows) problems.push(`char_index rows: expected ${expected.charRows}, found ${r.char_rows}`);
-  if (r.sample_ok !== 1) problems.push('sample entry lookup failed');
-  if (match && r.fts_hits < 1) problems.push(`FTS search for "${match}" returned nothing`);
-  if (problems.length) throw new Error(`Verification of slot "${slot}" failed: ${problems.join('; ')}`);
+  const [r] = d1.query(`SELECT (SELECT COUNT(*) FROM ${t.entries}) AS entries, (SELECT COUNT(*) FROM ${t.fts}_docsize) AS fts_docs`);
+  if (r.entries !== entries || r.fts_docs !== entries) {
+    throw new Error(`Verification of slot "${slot}" failed: expected ${entries}, found ${r.entries} entries and ${r.fts_docs} FTS documents.`);
+  }
+}
+
+function runSql(d1, name, sql) {
+  const dir = path.join(os.tmpdir(), 'myhanzi-import');
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, name);
+  writeFileSync(file, sql);
+  d1.file(file);
 }
 
 async function main() {
   if (opts.local === opts.remote && !opts['dry-run']) {
     throw new Error('Specify exactly one of --local or --remote (or --dry-run).');
   }
+  const maxWrites = Number(opts['max-writes']);
+  if (!(maxWrites >= 1000)) throw new Error('--max-writes must be a number of at least 1000.');
   const dryRun = opts['dry-run'];
   const d1 = dryRun ? null : makeD1({ remote: opts.remote, persistTo: opts['persist-to'] });
   const state = dryRun ? null : readState(d1);
@@ -103,38 +105,47 @@ async function main() {
     return;
   }
 
-  if (state && !opts.force) {
-    const age = (Date.now() - Date.parse(state.importedAt)) / 1000;
-    if (age < MIN_SECONDS_BETWEEN_FLIPS) throw new Error(`Last import was ${Math.round(age)}s ago; wait or use --force.`);
-  }
-  const target = state ? otherSlot(state.slot) : SLOTS[0];
-  const { sql, charRows } = buildSlotSql(parsed.entries, target);
-  const dir = path.join(os.tmpdir(), 'myhanzi-import');
-  mkdirSync(dir, { recursive: true });
-  const sqlFile = path.join(dir, `load-${target}.sql`);
-  writeFileSync(sqlFile, sql);
-  log(`Loading slot "${target}" (${(sql.length / 1e6).toFixed(1)} MB of SQL) ...`);
-  d1.file(sqlFile);
+  const release = { sha256: hash, etag: dl.etag || null, header: parsed.header, source: opts.source, importedAt: new Date().toISOString() };
 
-  const sample = parsed.entries[Math.floor(parsed.entries.length / 2)];
-  verifySlot(d1, target, { entries: parsed.entries.length, charRows }, sample);
-  log('Slot verified (row counts, FTS index, sample lookups).');
+  // First import into an empty database: a full load. This does not fit in the free plan's daily limit.
+  if (!state) {
+    const slot = SLOTS[0];
+    const { sql } = buildSlotSql(parsed.entries, slot);
+    log(`Empty database: loading all entries into slot "${slot}" (${(sql.length / 1e6).toFixed(1)} MB of SQL) ...`);
+    runSql(d1, `load-${slot}.sql`, sql);
+    verifySlot(d1, slot, parsed.entries.length);
+    d1.query(stateSql({ ...release, slot, entries: parsed.entries.length }).replace(/;$/, ''));
+    log('Activated.');
+    summary(`CC-CEDICT: imported ${parsed.entries.length} entries.`);
+    return;
+  }
+
+  log('Comparing with the database ...');
+  const changes = diffEntries(readEntries(d1, state.slot), parsed.entries);
+  const sync = buildSyncSql(changes, state.slot, maxWrites);
+  const entries = state.entries + sync.added;
+  log(`${changes.length} changed entries; applying ${sync.applied} (at most about ${sync.writes} rows written).`);
 
   const newState = {
-    slot: target,
-    sha256: hash,
-    etag: dl.etag || null,
-    entries: parsed.entries.length,
-    header: parsed.header,
-    source: opts.source,
-    importedAt: new Date().toISOString(),
-    previous: state ? { slot: state.slot, sha256: state.sha256, header: state.header, entries: state.entries } : null,
+    ...release,
+    slot: state.slot,
+    entries,
+    // Time Travel restore point used by rollback.mjs.
+    restorePoint: sync.applied ? release.importedAt : state.restorePoint ?? null,
   };
-  d1.query(`INSERT OR REPLACE INTO meta(key, value) VALUES ('state', ${sqlStr(JSON.stringify(newState))})`);
-  const confirmed = readState(d1);
-  if (confirmed?.sha256 !== hash || confirmed.slot !== target) throw new Error('Activation could not be confirmed.');
-  log(`Activated release ${hash.slice(0, 12)} on slot "${target}". Previous slot "${state?.slot ?? '-'}" is kept for rollback.`);
-  summary(`CC-CEDICT: imported ${parsed.entries.length} entries (release ${parsed.header.date || hash.slice(0, 12)}) into slot ${target}.`);
+  if (sync.remaining) {
+    // Keep the old release details and a unique hash, so the next run continues and cached replies expire.
+    Object.assign(newState, { sha256: sha256(`partial:${hash}:${release.importedAt}`), header: state.header, etag: null, partial: true });
+  }
+  // The changes and the new state go in one file, so they are applied together.
+  runSql(d1, 'sync.sql', [...sync.statements, stateSql(newState)].join('\n') + '\n');
+  verifySlot(d1, state.slot, entries);
+
+  const message = sync.remaining
+    ? `applied ${sync.applied} changes, ${sync.remaining} left for the next run`
+    : `up to date, ${sync.applied} changes applied, ${entries} entries`;
+  log(`Done: ${message}.`);
+  summary(`CC-CEDICT: ${message}.`);
 }
 
 main().catch((err) => {
