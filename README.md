@@ -2,7 +2,7 @@
 
 A Chinese–English dictionary website.
 
-Search by Chinese characters (simplified or traditional), pinyin (with or without tones), or English. Looking up a word shows its definition and, for each character in it, the readings, meanings, related words and an interactive stroke-order animation that you can replay or practise by drawing.
+Search by Chinese characters (simplified or traditional), pinyin (with or without tones), jyutping (with or without tones), or English. Looking up a word shows its definition and, for each character in it, the readings, meanings, related words and an interactive stroke-order animation that you can replay or practise by drawing.
 
 It runs on a single [Cloudflare Worker](https://workers.cloudflare.com/) that serves both the website (plain HTML, JavaScript and [Bootstrap](https://getbootstrap.com/)) and the API, with the dictionary stored in a Cloudflare D1 database. The dictionary data is [CC-CEDICT](https://cc-cedict.org/wiki/), refreshed automatically every day by a GitHub Action. Stroke animations use [Hanzi Writer](https://hanziwriter.org/).
 
@@ -30,7 +30,7 @@ npm run dev
 2. Run these commands:
 ```sh
 npx wrangler login
-npx wrangler d1 create myhanzi
+npx wrangler d1 create myhanzi # unless you don't already have a d1 db
 ```
 3. Paste the printed `database_id` into `wrangler.toml`, then commit and push the change.
 4. In the Cloudflare dashboard, go to Workers & Pages and create a new Worker by importing your forked repository. Keep the name `myhanzi`, and leave the build settings at their defaults.

@@ -24,7 +24,7 @@ function candidates(chars) {
   return [...found];
 }
 
-async function lookup(db, slot, words, columns) {
+async function lookup(db, slot, words, columns, canto) {
   const found = new Map();
   if (!words.length) return found;
   const t = tables(slot);
@@ -34,11 +34,11 @@ async function lookup(db, slot, words, columns) {
     const marks = part.map((_, n) => `?${n + 1}`).join(',');
     const where = columns.map((c) => `${c} IN (${marks})`).join(' OR ');
     stmts.push(
-      db.prepare(`SELECT id, traditional, simplified, pinyin, weight FROM ${t.entries} WHERE ${where}`).bind(...part),
+      db.prepare(`SELECT * FROM ${t.entries} WHERE ${where}`).bind(...part),
     );
   }
   const rows = new Map();
-  for (const set of await db.batch(stmts)) for (const r of set.results) rows.set(r.id, r);
+  for (const set of await db.batch(stmts)) for (const r of set.results) if (canto || r.weight < 2) rows.set(r.id, r);
   for (const r of [...rows.values()].sort((a, b) => a.weight - b.weight || a.id - b.id)) {
     for (const key of new Set(columns.map((c) => r[c]))) {
       if (!found.has(key)) found.set(key, []);
@@ -64,10 +64,10 @@ function segment(chars, found) {
   return out;
 }
 
-export async function convert(db, slot, text, to) {
+export async function convert(db, slot, text, to, canto = true) {
   const chars = [...text];
   const from = to === 'traditional' ? 'simplified' : 'traditional';
-  const found = await lookup(db, slot, candidates(chars), [from]);
+  const found = await lookup(db, slot, candidates(chars), [from], canto);
   const single = to === 'traditional' ? TO_TRADITIONAL : TO_SIMPLIFIED;
   const result = segment(chars, found)
     .map((word) => single[word] ?? found.get(word)?.[0][to] ?? word)
@@ -75,9 +75,9 @@ export async function convert(db, slot, text, to) {
   return { query: text, to, result };
 }
 
-export async function toPinyin(db, slot, text) {
+export async function toPinyin(db, slot, text, canto = true) {
   const chars = [...text];
-  const found = await lookup(db, slot, candidates(chars), ['simplified', 'traditional']);
+  const found = await lookup(db, slot, candidates(chars), ['simplified', 'traditional'], canto);
   let out = '';
   const segments = segment(chars, found).map((word) => {
     const rows = found.get(word);
@@ -89,7 +89,7 @@ export async function toPinyin(db, slot, text) {
     const pinyin = numberedToMarked(row.pinyin);
     if (out && !/[\s(（“‘《「]$/u.test(out)) out += ' ';
     out += pinyin;
-    return { text: word, pinyin, pinyinNumbered: row.pinyin };
+    return { text: word, pinyin, pinyinNumbered: row.pinyin, jyutping: row.jyutping || undefined };
   });
   return { query: text, pinyin: out, segments };
 }

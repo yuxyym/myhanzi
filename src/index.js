@@ -1,4 +1,5 @@
 import { search, getWord, getChar } from './queries.js';
+import { labelDialects, hideCantonese, fillJyutping } from './dialect.js';
 import { convert, toPinyin } from './convert.js';
 
 const DEFAULT_STATE_TTL_MS = 30_000;
@@ -44,6 +45,7 @@ const clampInt = (value, fallback, min, max) => {
 async function route(request, env, state) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '');
+  const canto = url.searchParams.get('canto') !== '0';
 
   if (path === '/api/meta') {
     const h = state.header || {};
@@ -60,17 +62,17 @@ async function route(request, env, state) {
   if (path === '/api/search') {
     const q = (url.searchParams.get('q') || '').trim();
     if (q.length > 100) throw new HttpError(400, 'query_too_long', 'Query is limited to 100 characters.');
-    return { body: await search(env.DB, state.slot, q, clampInt(url.searchParams.get('limit'), 20, 1, 50)) };
+    return { body: await search(env.DB, state.slot, q, clampInt(url.searchParams.get('limit'), 20, 1, 50), state.canto && canto, canto) };
   }
   if (path === '/api/convert' || path === '/api/pinyin') {
     const q = (url.searchParams.get('q') || '').normalize('NFC');
     if (!q.trim()) throw new HttpError(400, 'missing_query', 'Add some text in q.');
     if ([...q].length > 100) throw new HttpError(400, 'query_too_long', 'Query is limited to 100 characters.');
-    if (path === '/api/pinyin') return { body: await toPinyin(env.DB, state.slot, q) };
+    if (path === '/api/pinyin') return { body: await toPinyin(env.DB, state.slot, q, canto) };
 
     const to = url.searchParams.get('to');
     if (to !== 'traditional' && to !== 'simplified') throw new HttpError(400, 'bad_to', 'to must be traditional or simplified.');
-    return { body: await convert(env.DB, state.slot, q, to) };
+    return { body: await convert(env.DB, state.slot, q, to, canto) };
   }
   let m;
   if ((m = /^\/api\/word\/(.+)$/.exec(path))) {
@@ -81,7 +83,7 @@ async function route(request, env, state) {
   if ((m = /^\/api\/char\/(.+)$/.exec(path))) {
     const ch = decodeURIComponent(m[1]).normalize('NFC');
     if ([...ch].length !== 1) throw new HttpError(400, 'bad_char', 'Expected exactly one character.');
-    const body = await getChar(env.DB, state.slot, ch, clampInt(url.searchParams.get('vocab_limit'), 40, 1, 100), clampInt(url.searchParams.get('vocab_offset'), 0, 0, 100000));
+    const body = await getChar(env.DB, state.slot, ch, clampInt(url.searchParams.get('vocab_limit'), 40, 1, 100), clampInt(url.searchParams.get('vocab_offset'), 0, 0, 100000), canto);
     return { body };
   }
   throw new HttpError(404, 'not_found', 'Unknown endpoint.');
@@ -101,7 +103,7 @@ export default {
 
       const state = await getState(env);
       const cache = caches.default;
-      const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}_v=${state.sha256.slice(0, 12)}${state.slot}`);
+      const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}_v=4-${state.sha256.slice(0, 12)}${state.slot}`);
       const hit = await cache.match(key);
       if (hit) {
         const res = new Response(hit.body, hit);
@@ -111,7 +113,10 @@ export default {
       }
 
       const { body } = await route(request, env, state);
-      const res = json(body, 200, { 'cache-control': 'public, max-age=300', 'x-cache': 'MISS' });
+      await labelDialects(env.DB, state.slot, body);
+      if (state.canto) await fillJyutping(env.DB, state.slot, body);
+      const shown = url.searchParams.get('canto') === '0' ? hideCantonese(body) : body;
+      const res = json(shown, 200, { 'cache-control': 'public, max-age=300', 'x-cache': 'MISS' });
       const stored = new Response(res.clone().body, res);
       stored.headers.set('cache-control', 'public, max-age=86400');
       ctx.waitUntil(cache.put(key, stored));

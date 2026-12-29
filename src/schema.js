@@ -27,7 +27,10 @@ CREATE TABLE ${t.entries} (
   pinyin_tone TEXT NOT NULL,   -- "nv3ren2"
   definitions TEXT NOT NULL,   -- one definition per line
   len INTEGER NOT NULL,        -- number of characters in the simplified form
-  weight INTEGER NOT NULL      -- 1 = de-prioritised (surname-only, variant-of), 0 = normal
+  weight INTEGER NOT NULL,     -- 0 = normal, 1 = surname-only or variant, 2 = Cantonese (CC-Canto)
+  jyutping TEXT NOT NULL DEFAULT '',
+  jp_plain TEXT NOT NULL DEFAULT '',
+  jp_tone TEXT NOT NULL DEFAULT ''
 );
 -- Related vocabulary: one row per (character, multi-character word containing it), pre-sorted by rank.
 CREATE TABLE ${t.chars} (
@@ -42,11 +45,17 @@ CREATE VIRTUAL TABLE ${t.fts} USING fts5(
 );`;
 }
 
+// Partial indexes: creating them on an existing table writes no rows.
+export const jyutpingIndexSql = (slot) => ['plain', 'tone']
+  .map((k) => `CREATE INDEX IF NOT EXISTS idx_${slot}_jp_${k} ON entries_${slot}(jp_${k}) WHERE jp_${k} != '';`)
+  .join('\n');
+
 export function indexSlotSql(slot) {
   const t = tables(slot);
   return `
 CREATE INDEX idx_${slot}_simplified ON ${t.entries}(simplified);
 CREATE INDEX idx_${slot}_traditional ON ${t.entries}(traditional);
 CREATE INDEX idx_${slot}_pinyin_plain ON ${t.entries}(pinyin_plain, weight, len, id);
-CREATE INDEX idx_${slot}_pinyin_tone ON ${t.entries}(pinyin_tone, weight, len, id);`;
+CREATE INDEX idx_${slot}_pinyin_tone ON ${t.entries}(pinyin_tone, weight, len, id);
+${jyutpingIndexSql(slot)}`;
 }

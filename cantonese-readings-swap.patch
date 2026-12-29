@@ -1,0 +1,79 @@
+diff --git a/p.py b/p.py
+deleted file mode 100644
+index 22a2196..0000000
+--- a/p.py
++++ /dev/null
+@@ -1,10 +0,0 @@
+-def sub(f,a,b):
+-    s=open(f).read(); assert a in s,(f,a); open(f,'w').write(s.replace(a,b,1))
+-f='src/dialect.js'
+-sub(f,"every Cantonese reading or label","every Cantonese label (Jyutping stays)")
+-sub(f,"const { jyutping, dialect, ...rest }","const { dialect, ...rest }")
+-f='src/index.js'
+-sub(f,"hideCantonese }","hideCantonese, fillJyutping }")
+-sub(f,"await labelDialects(env.DB, state.slot, body);","await labelDialects(env.DB, state.slot, body);\n      if (state.canto) await fillJyutping(env.DB, state.slot, body);")
+-sub(f,"_v=2-","_v=4-")
+-sub('web/js/ui.js',"粵 ${esc(entry.jyutping)}","粵${entry.jyutpingGuess ? ' ≈' : ''} ${esc(entry.jyutping)}")
+diff --git a/web/js/panel.js b/web/js/panel.js
+index 90b6095..be35ced 100644
+--- a/web/js/panel.js
++++ b/web/js/panel.js
+@@ -1,4 +1,4 @@
+-import { esc, charLink, definitionList, vocabList, jyut } from './ui.js';
++import { esc, charLink, definitionList, vocabList, jyut, mainReading } from './ui.js';
+ import { getChar } from './api.js';
+ import { startWriter } from './writer.js';
+ 
+@@ -8,7 +8,7 @@ export function charPanelHtml({ char, entries, inWord = false }) {
+         .map(
+           (entry) => `
+             <div class="reading card mb-2">
+-              <div class="pinyin card-header fs-5 fw-semibold text-primary">${esc(entry.pinyin)}${jyut(entry)}</div>
++              <div class="pinyin card-header fs-5 fw-semibold text-primary">${mainReading(entry)}${jyut(entry)}</div>
+               ${definitionList(entry.definitions)}
+             </div>`,
+         )
+diff --git a/web/js/ui.js b/web/js/ui.js
+index 3f260cb..79843ab 100644
+--- a/web/js/ui.js
++++ b/web/js/ui.js
+@@ -31,9 +31,19 @@ function dialectBadge({ dialect, cantonese }) {
+   return ` <span class="badge text-bg-secondary">Mandarin &amp; Cantonese${note}</span>`;
+ }
+ 
++// Cantonese-only words lead with Jyutping; everything else leads with pinyin.
++const cantoneseFirst = (entry) => entry.dialect === 'only' && !!entry.jyutping;
++
++export function mainReading(entry) {
++  return esc(cantoneseFirst(entry) ? entry.jyutping : entry.pinyin);
++}
++
+ export function jyut(entry) {
+-  const reading = entry.jyutping ? ` <span class="small text-body-secondary" title="Cantonese (Jyutping)">粵${entry.jyutpingGuess ? ' ≈' : ''} ${esc(entry.jyutping)}</span>` : '';
+-  return reading + dialectBadge(entry);
++  let small = '';
++  const grey = (label, title, text) => ` <span class="small text-body-secondary" title="${title}">${label} ${esc(text)}</span>`;
++  if (cantoneseFirst(entry)) small = grey('普', 'Mandarin (Pinyin)', entry.pinyin);
++  else if (entry.jyutping) small = grey(entry.jyutpingGuess ? '粵 ≈' : '粵', 'Cantonese (Jyutping)', entry.jyutping);
++  return small + dialectBadge(entry);
+ }
+ 
+ export function entryCard(entry, { link = true } = {}) {
+@@ -47,7 +57,7 @@ export function entryCard(entry, { link = true } = {}) {
+       <div class="card-body d-flex flex-wrap align-items-baseline gap-3">
+         ${link ? `<a href="${entryLink(entry)}" class="link-body-emphasis link-underline-opacity-0">${hanzi}</a>` : hanzi}
+         ${traditional}
+-        <span class="pinyin fs-5 text-primary">${esc(entry.pinyin)}</span>${jyut(entry)}
++        <span class="pinyin fs-5 text-primary">${mainReading(entry)}</span>${jyut(entry)}
+       </div>
+       ${definitionList(entry.definitions)}
+     </div>`;
+@@ -61,7 +71,7 @@ export function vocabList(items) {
+         <a href="${entryLink(entry)}" class="list-group-item list-group-item-action">
+           <div class="d-flex flex-wrap align-items-baseline gap-3">
+             <span class="hanzi fs-5" lang="zh-Hans">${esc(entry.simplified)}${traditional}</span>
+-            <span class="pinyin text-primary">${esc(entry.pinyin)}</span>${jyut(entry)}
++            <span class="pinyin text-primary">${mainReading(entry)}</span>${jyut(entry)}
+           </div>
+           <div class="small text-body-secondary">${esc(entry.definitions.slice(0, 3).join('; '))}</div>
+         </a>`;

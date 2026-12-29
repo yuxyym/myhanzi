@@ -24,6 +24,28 @@ export function definitionList(definitions) {
   </ol>`;
 }
 
+function dialectBadge({ dialect, cantonese }) {
+  if (!dialect) return '';
+  if (dialect === 'only') return ' <span class="badge text-bg-warning">Cantonese only</span>';
+  const note = cantonese ? ' · Cantonese meaning' : '';
+  return ` <span class="badge text-bg-secondary">Mandarin &amp; Cantonese${note}</span>`;
+}
+
+// Cantonese-only words lead with Jyutping; everything else leads with pinyin.
+const cantoneseFirst = (entry) => entry.dialect === 'only' && !!entry.jyutping;
+
+export function mainReading(entry) {
+  return esc(cantoneseFirst(entry) ? entry.jyutping : entry.pinyin);
+}
+
+export function jyut(entry) {
+  let small = '';
+  const grey = (label, title, text) => ` <span class="small text-body-secondary" title="${title}">${label} ${esc(text)}</span>`;
+  if (cantoneseFirst(entry)) small = grey('普', 'Mandarin (Pinyin)', entry.pinyin);
+  else if (entry.jyutping) small = grey(entry.jyutpingGuess ? '粵 ≈' : '粵', 'Cantonese (Jyutping)', entry.jyutping);
+  return small + dialectBadge(entry);
+}
+
 export function entryCard(entry, { link = true } = {}) {
   const hanzi = `<span class="hanzi display-6" lang="zh-Hans">${esc(entry.simplified)}</span>`;
   const traditional =
@@ -35,7 +57,7 @@ export function entryCard(entry, { link = true } = {}) {
       <div class="card-body d-flex flex-wrap align-items-baseline gap-3">
         ${link ? `<a href="${entryLink(entry)}" class="link-body-emphasis link-underline-opacity-0">${hanzi}</a>` : hanzi}
         ${traditional}
-        <span class="pinyin fs-5 text-primary">${esc(entry.pinyin)}</span>
+        <span class="pinyin fs-5 text-primary">${mainReading(entry)}</span>${jyut(entry)}
       </div>
       ${definitionList(entry.definitions)}
     </div>`;
@@ -49,7 +71,7 @@ export function vocabList(items) {
         <a href="${entryLink(entry)}" class="list-group-item list-group-item-action">
           <div class="d-flex flex-wrap align-items-baseline gap-3">
             <span class="hanzi fs-5" lang="zh-Hans">${esc(entry.simplified)}${traditional}</span>
-            <span class="pinyin text-primary">${esc(entry.pinyin)}</span>
+            <span class="pinyin text-primary">${mainReading(entry)}</span>${jyut(entry)}
           </div>
           <div class="small text-body-secondary">${esc(entry.definitions.slice(0, 3).join('; '))}</div>
         </a>`;

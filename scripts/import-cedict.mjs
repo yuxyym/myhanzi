@@ -2,12 +2,14 @@ import { readFileSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs'
 import { parseArgs } from 'node:util';
 import path from 'node:path';
 import os from 'node:os';
+import { CANTO_SOURCES, mergeCantonese } from './lib/canto.js';
+import { pinyinKeys } from '../src/pinyin.js';
 import { parseCedict, validate, sha256 } from './lib/cedict.js';
 import { buildSlotSql } from './lib/sql.js';
 import { readEntries, diffEntries, buildSyncSql } from './lib/sync.js';
 import { makeD1 } from './lib/d1.js';
 import { decodeSource } from './lib/source.js';
-import { SLOTS, tables, META_SQL } from '../src/schema.js';
+import { SLOTS, tables, META_SQL, jyutpingIndexSql } from '../src/schema.js';
 
 export const DEFAULT_SOURCE = 'https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.zip';
 
@@ -17,6 +19,7 @@ const { values: opts } = parseArgs({
     local: { type: 'boolean', default: false },
     remote: { type: 'boolean', default: false },
     force: { type: 'boolean', default: false },
+    'canto-source': { type: 'string', multiple: true },
     'dry-run': { type: 'boolean', default: false },
     'min-entries': { type: 'string', default: '100000' },
     'max-drop': { type: 'string', default: '0.05' },
@@ -77,14 +80,16 @@ async function main() {
   log(state ? `Current release: ${state.sha256.slice(0, 12)} (${state.header.date || 'unknown date'}), slot "${state.slot}", ${state.entries} entries.` : 'No release imported yet.');
 
   log(`Fetching ${opts.source} ...`);
-  const dl = await download(opts.source, !opts.force && state?.etag ? state.etag : null);
+  const dl = await download(opts.source, !opts.force && state?.canto && state?.etag ? state.etag : null);
   if (dl.notModified) {
     log('Source reports "304 Not Modified": dictionary is up to date.');
     summary('CC-CEDICT: already up to date (304 Not Modified).');
     return;
   }
   const text = decodeSource(dl.buf);
-  const hash = sha256(text);
+  const cantoTexts = [];
+  for (const s of opts['canto-source'] ?? CANTO_SOURCES) cantoTexts.push(decodeSource((await download(s)).buf));
+  const hash = sha256([text, ...cantoTexts].join('\n'));
   if (state && state.sha256 === hash && !opts.force) {
     log(`Release ${hash.slice(0, 12)} is already imported: nothing to do.`);
     summary(`CC-CEDICT: already up to date (${hash.slice(0, 12)}).`);
@@ -96,32 +101,39 @@ async function main() {
   const problems = validate(parsed, {
     minEntries: Number(opts['min-entries']),
     maxDrop: Number(opts['max-drop']),
-    previousCount: opts.force ? null : state?.entries ?? null,
+    previousCount: opts.force ? null : state?.cedictEntries ?? state?.entries ?? null,
   });
   if (problems.length) throw new Error(`Validation failed, database untouched:\n - ${problems.join('\n - ')}`);
   log('Validation passed.');
+  const entries_ = mergeCantonese(parsed.entries, cantoTexts, pinyinKeys);
   if (dryRun) {
     log('Dry run: stopping before any database changes.');
     return;
   }
 
-  const release = { sha256: hash, etag: dl.etag || null, header: parsed.header, source: opts.source, importedAt: new Date().toISOString() };
+  const release = { canto: true, cedictEntries: parsed.entries.length, sha256: hash, etag: dl.etag || null, header: parsed.header, source: opts.source, importedAt: new Date().toISOString() };
+
+  // Upgrade a database created before Cantonese support.
+  if (state && !d1.query(`SELECT 1 FROM pragma_table_info('entries_${state.slot}') WHERE name = 'jyutping'`).length) {
+    const columns = ['jyutping', 'jp_plain', 'jp_tone'].map((c) => `ALTER TABLE entries_${state.slot} ADD COLUMN ${c} TEXT NOT NULL DEFAULT '';`);
+    runSql(d1, 'upgrade.sql', [...columns, jyutpingIndexSql(state.slot)].join('\n'));
+  }
 
   // First import into an empty database: a full load. This does not fit in the free plan's daily limit.
   if (!state) {
     const slot = SLOTS[0];
-    const { sql } = buildSlotSql(parsed.entries, slot);
+    const { sql } = buildSlotSql(entries_, slot);
     log(`Empty database: loading all entries into slot "${slot}" (${(sql.length / 1e6).toFixed(1)} MB of SQL) ...`);
     runSql(d1, `load-${slot}.sql`, sql);
-    verifySlot(d1, slot, parsed.entries.length);
-    d1.query(stateSql({ ...release, slot, entries: parsed.entries.length }).replace(/;$/, ''));
+    verifySlot(d1, slot, entries_.length);
+    d1.query(stateSql({ ...release, slot, entries: entries_.length }).replace(/;$/, ''));
     log('Activated.');
-    summary(`CC-CEDICT: imported ${parsed.entries.length} entries.`);
+    summary(`CC-CEDICT: imported ${entries_.length} entries.`);
     return;
   }
 
   log('Comparing with the database ...');
-  const changes = diffEntries(readEntries(d1, state.slot), parsed.entries);
+  const changes = diffEntries(readEntries(d1, state.slot), entries_);
   const sync = buildSyncSql(changes, state.slot, maxWrites);
   const entries = state.entries + sync.added;
   log(`${changes.length} changed entries; applying ${sync.applied} (at most about ${sync.writes} rows written).`);

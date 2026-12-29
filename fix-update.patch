@@ -1,0 +1,136 @@
+diff --git a/src/dialect.js b/src/dialect.js
+index cdce2c1..f80214c 100644
+--- a/src/dialect.js
++++ b/src/dialect.js
+@@ -29,11 +29,38 @@ export async function labelDialects(db, slot, body) {
+   }
+ }
+ 
+-// Removes Cantonese-only entries and all Cantonese readings from a response.
++// Removes Cantonese-only entries and Cantonese labels from a response (Jyutping stays).
+ export function hideCantonese(v) {
+   if (Array.isArray(v)) return v.filter((x) => !(x?.cantonese || x?.dialect === 'only')).map(hideCantonese);
+   if (!v || typeof v !== 'object') return v;
+-  const { jyutping, dialect, ...rest } = v;
++  const { dialect, ...rest } = v;
+   for (const key of Object.keys(rest)) rest[key] = hideCantonese(rest[key]);
+   return rest;
+ }
++
++// Entries with no listed reading get one built from their characters, flagged as approximate.
++export async function fillJyutping(db, slot, body) {
++  const missing = [];
++  const walk = (v) => {
++    if (!v || typeof v !== 'object') return;
++    if (v.definitions) { if (!v.jyutping) missing.push(v); }
++    else Object.values(v).forEach(walk);
++  };
++  walk(body);
++
++  const han = (s) => [...s].filter((c) => /\p{Script=Han}/u.test(c));
++  const chars = [...new Set(missing.flatMap((e) => han(e.traditional)))];
++  const readings = new Map();
++  for (let i = 0; i < chars.length; i += 90) {
++    const part = chars.slice(i, i + 90);
++    const marks = part.map((_, n) => `?${n + 1}`).join(',');
++    const { results } = await db.prepare(`SELECT traditional, simplified, jyutping FROM ${tables(slot).entries} WHERE (traditional IN (${marks}) OR simplified IN (${marks})) AND len = 1 AND jyutping != '' ORDER BY weight, id`).bind(...part).all();
++    for (const r of results) if (!readings.has(r.traditional)) readings.set(r.traditional, r.jyutping);
++    for (const r of results) if (!readings.has(r.simplified)) readings.set(r.simplified, r.jyutping);
++  }
++
++  for (const e of missing) {
++    const parts = han(e.traditional).map((c) => readings.get(c));
++    if (parts.length && parts.every(Boolean)) Object.assign(e, { jyutping: parts.join(' '), jyutpingGuess: true });
++  }
++}
+diff --git a/src/index.js b/src/index.js
+index 9263ff2..bc80ded 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -1,5 +1,5 @@
+ import { search, getWord, getChar } from './queries.js';
+-import { labelDialects, hideCantonese } from './dialect.js';
++import { labelDialects, hideCantonese, fillJyutping } from './dialect.js';
+ import { convert, toPinyin } from './convert.js';
+ 
+ const DEFAULT_STATE_TTL_MS = 30_000;
+@@ -103,7 +103,7 @@ export default {
+ 
+       const state = await getState(env);
+       const cache = caches.default;
+-      const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}_v=2-${state.sha256.slice(0, 12)}${state.slot}`);
++      const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}_v=4-${state.sha256.slice(0, 12)}${state.slot}`);
+       const hit = await cache.match(key);
+       if (hit) {
+         const res = new Response(hit.body, hit);
+@@ -114,6 +114,7 @@ export default {
+ 
+       const { body } = await route(request, env, state);
+       await labelDialects(env.DB, state.slot, body);
++      if (state.canto) await fillJyutping(env.DB, state.slot, body);
+       const shown = url.searchParams.get('canto') === '0' ? hideCantonese(body) : body;
+       const res = json(shown, 200, { 'cache-control': 'public, max-age=300', 'x-cache': 'MISS' });
+       const stored = new Response(res.clone().body, res);
+diff --git a/web/js/panel.js b/web/js/panel.js
+index 90b6095..be35ced 100644
+--- a/web/js/panel.js
++++ b/web/js/panel.js
+@@ -1,4 +1,4 @@
+-import { esc, charLink, definitionList, vocabList, jyut } from './ui.js';
++import { esc, charLink, definitionList, vocabList, jyut, mainReading } from './ui.js';
+ import { getChar } from './api.js';
+ import { startWriter } from './writer.js';
+ 
+@@ -8,7 +8,7 @@ export function charPanelHtml({ char, entries, inWord = false }) {
+         .map(
+           (entry) => `
+             <div class="reading card mb-2">
+-              <div class="pinyin card-header fs-5 fw-semibold text-primary">${esc(entry.pinyin)}${jyut(entry)}</div>
++              <div class="pinyin card-header fs-5 fw-semibold text-primary">${mainReading(entry)}${jyut(entry)}</div>
+               ${definitionList(entry.definitions)}
+             </div>`,
+         )
+diff --git a/web/js/ui.js b/web/js/ui.js
+index ee64613..79843ab 100644
+--- a/web/js/ui.js
++++ b/web/js/ui.js
+@@ -31,9 +31,19 @@ function dialectBadge({ dialect, cantonese }) {
+   return ` <span class="badge text-bg-secondary">Mandarin &amp; Cantonese${note}</span>`;
+ }
+ 
++// Cantonese-only words lead with Jyutping; everything else leads with pinyin.
++const cantoneseFirst = (entry) => entry.dialect === 'only' && !!entry.jyutping;
++
++export function mainReading(entry) {
++  return esc(cantoneseFirst(entry) ? entry.jyutping : entry.pinyin);
++}
++
+ export function jyut(entry) {
+-  const reading = entry.jyutping ? ` <span class="small text-body-secondary" title="Cantonese (Jyutping)">粵 ${esc(entry.jyutping)}</span>` : '';
+-  return reading + dialectBadge(entry);
++  let small = '';
++  const grey = (label, title, text) => ` <span class="small text-body-secondary" title="${title}">${label} ${esc(text)}</span>`;
++  if (cantoneseFirst(entry)) small = grey('普', 'Mandarin (Pinyin)', entry.pinyin);
++  else if (entry.jyutping) small = grey(entry.jyutpingGuess ? '粵 ≈' : '粵', 'Cantonese (Jyutping)', entry.jyutping);
++  return small + dialectBadge(entry);
+ }
+ 
+ export function entryCard(entry, { link = true } = {}) {
+@@ -47,7 +57,7 @@ export function entryCard(entry, { link = true } = {}) {
+       <div class="card-body d-flex flex-wrap align-items-baseline gap-3">
+         ${link ? `<a href="${entryLink(entry)}" class="link-body-emphasis link-underline-opacity-0">${hanzi}</a>` : hanzi}
+         ${traditional}
+-        <span class="pinyin fs-5 text-primary">${esc(entry.pinyin)}</span>${jyut(entry)}
++        <span class="pinyin fs-5 text-primary">${mainReading(entry)}</span>${jyut(entry)}
+       </div>
+       ${definitionList(entry.definitions)}
+     </div>`;
+@@ -61,7 +71,7 @@ export function vocabList(items) {
+         <a href="${entryLink(entry)}" class="list-group-item list-group-item-action">
+           <div class="d-flex flex-wrap align-items-baseline gap-3">
+             <span class="hanzi fs-5" lang="zh-Hans">${esc(entry.simplified)}${traditional}</span>
+-            <span class="pinyin text-primary">${esc(entry.pinyin)}</span>${jyut(entry)}
++            <span class="pinyin text-primary">${mainReading(entry)}</span>${jyut(entry)}
+           </div>
+           <div class="small text-body-secondary">${esc(entry.definitions.slice(0, 3).join('; '))}</div>
+         </a>`;

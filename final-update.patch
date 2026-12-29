@@ -1,0 +1,384 @@
+diff --git a/src/convert.js b/src/convert.js
+index 8d0cb25..d72bb23 100644
+--- a/src/convert.js
++++ b/src/convert.js
+@@ -24,7 +24,7 @@ function candidates(chars) {
+   return [...found];
+ }
+ 
+-async function lookup(db, slot, words, columns) {
++async function lookup(db, slot, words, columns, canto) {
+   const found = new Map();
+   if (!words.length) return found;
+   const t = tables(slot);
+@@ -38,7 +38,7 @@ async function lookup(db, slot, words, columns) {
+     );
+   }
+   const rows = new Map();
+-  for (const set of await db.batch(stmts)) for (const r of set.results) rows.set(r.id, r);
++  for (const set of await db.batch(stmts)) for (const r of set.results) if (canto || r.weight < 2) rows.set(r.id, r);
+   for (const r of [...rows.values()].sort((a, b) => a.weight - b.weight || a.id - b.id)) {
+     for (const key of new Set(columns.map((c) => r[c]))) {
+       if (!found.has(key)) found.set(key, []);
+@@ -64,10 +64,10 @@ function segment(chars, found) {
+   return out;
+ }
+ 
+-export async function convert(db, slot, text, to) {
++export async function convert(db, slot, text, to, canto = true) {
+   const chars = [...text];
+   const from = to === 'traditional' ? 'simplified' : 'traditional';
+-  const found = await lookup(db, slot, candidates(chars), [from]);
++  const found = await lookup(db, slot, candidates(chars), [from], canto);
+   const single = to === 'traditional' ? TO_TRADITIONAL : TO_SIMPLIFIED;
+   const result = segment(chars, found)
+     .map((word) => single[word] ?? found.get(word)?.[0][to] ?? word)
+@@ -75,9 +75,9 @@ export async function convert(db, slot, text, to) {
+   return { query: text, to, result };
+ }
+ 
+-export async function toPinyin(db, slot, text) {
++export async function toPinyin(db, slot, text, canto = true) {
+   const chars = [...text];
+-  const found = await lookup(db, slot, candidates(chars), ['simplified', 'traditional']);
++  const found = await lookup(db, slot, candidates(chars), ['simplified', 'traditional'], canto);
+   let out = '';
+   const segments = segment(chars, found).map((word) => {
+     const rows = found.get(word);
+diff --git a/src/dialect.js b/src/dialect.js
+index 73b05e9..f80214c 100644
+--- a/src/dialect.js
++++ b/src/dialect.js
+@@ -28,3 +28,39 @@ export async function labelDialects(db, slot, body) {
+     else if (e.jyutping) e.dialect = 'both';
+   }
+ }
++
++// Removes Cantonese-only entries and Cantonese labels from a response (Jyutping stays).
++export function hideCantonese(v) {
++  if (Array.isArray(v)) return v.filter((x) => !(x?.cantonese || x?.dialect === 'only')).map(hideCantonese);
++  if (!v || typeof v !== 'object') return v;
++  const { dialect, ...rest } = v;
++  for (const key of Object.keys(rest)) rest[key] = hideCantonese(rest[key]);
++  return rest;
++}
++
++// Entries with no listed reading get one built from their characters, flagged as approximate.
++export async function fillJyutping(db, slot, body) {
++  const missing = [];
++  const walk = (v) => {
++    if (!v || typeof v !== 'object') return;
++    if (v.definitions) { if (!v.jyutping) missing.push(v); }
++    else Object.values(v).forEach(walk);
++  };
++  walk(body);
++
++  const han = (s) => [...s].filter((c) => /\p{Script=Han}/u.test(c));
++  const chars = [...new Set(missing.flatMap((e) => han(e.traditional)))];
++  const readings = new Map();
++  for (let i = 0; i < chars.length; i += 90) {
++    const part = chars.slice(i, i + 90);
++    const marks = part.map((_, n) => `?${n + 1}`).join(',');
++    const { results } = await db.prepare(`SELECT traditional, simplified, jyutping FROM ${tables(slot).entries} WHERE (traditional IN (${marks}) OR simplified IN (${marks})) AND len = 1 AND jyutping != '' ORDER BY weight, id`).bind(...part).all();
++    for (const r of results) if (!readings.has(r.traditional)) readings.set(r.traditional, r.jyutping);
++    for (const r of results) if (!readings.has(r.simplified)) readings.set(r.simplified, r.jyutping);
++  }
++
++  for (const e of missing) {
++    const parts = han(e.traditional).map((c) => readings.get(c));
++    if (parts.length && parts.every(Boolean)) Object.assign(e, { jyutping: parts.join(' '), jyutpingGuess: true });
++  }
++}
+diff --git a/src/index.js b/src/index.js
+index f954a51..bc80ded 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -1,5 +1,5 @@
+ import { search, getWord, getChar } from './queries.js';
+-import { labelDialects } from './dialect.js';
++import { labelDialects, hideCantonese, fillJyutping } from './dialect.js';
+ import { convert, toPinyin } from './convert.js';
+ 
+ const DEFAULT_STATE_TTL_MS = 30_000;
+@@ -45,6 +45,7 @@ const clampInt = (value, fallback, min, max) => {
+ async function route(request, env, state) {
+   const url = new URL(request.url);
+   const path = url.pathname.replace(/\/+$/, '');
++  const canto = url.searchParams.get('canto') !== '0';
+ 
+   if (path === '/api/meta') {
+     const h = state.header || {};
+@@ -61,17 +62,17 @@ async function route(request, env, state) {
+   if (path === '/api/search') {
+     const q = (url.searchParams.get('q') || '').trim();
+     if (q.length > 100) throw new HttpError(400, 'query_too_long', 'Query is limited to 100 characters.');
+-    return { body: await search(env.DB, state.slot, q, clampInt(url.searchParams.get('limit'), 20, 1, 50), state.canto) };
++    return { body: await search(env.DB, state.slot, q, clampInt(url.searchParams.get('limit'), 20, 1, 50), state.canto && canto, canto) };
+   }
+   if (path === '/api/convert' || path === '/api/pinyin') {
+     const q = (url.searchParams.get('q') || '').normalize('NFC');
+     if (!q.trim()) throw new HttpError(400, 'missing_query', 'Add some text in q.');
+     if ([...q].length > 100) throw new HttpError(400, 'query_too_long', 'Query is limited to 100 characters.');
+-    if (path === '/api/pinyin') return { body: await toPinyin(env.DB, state.slot, q) };
++    if (path === '/api/pinyin') return { body: await toPinyin(env.DB, state.slot, q, canto) };
+ 
+     const to = url.searchParams.get('to');
+     if (to !== 'traditional' && to !== 'simplified') throw new HttpError(400, 'bad_to', 'to must be traditional or simplified.');
+-    return { body: await convert(env.DB, state.slot, q, to) };
++    return { body: await convert(env.DB, state.slot, q, to, canto) };
+   }
+   let m;
+   if ((m = /^\/api\/word\/(.+)$/.exec(path))) {
+@@ -82,7 +83,7 @@ async function route(request, env, state) {
+   if ((m = /^\/api\/char\/(.+)$/.exec(path))) {
+     const ch = decodeURIComponent(m[1]).normalize('NFC');
+     if ([...ch].length !== 1) throw new HttpError(400, 'bad_char', 'Expected exactly one character.');
+-    const body = await getChar(env.DB, state.slot, ch, clampInt(url.searchParams.get('vocab_limit'), 40, 1, 100), clampInt(url.searchParams.get('vocab_offset'), 0, 0, 100000));
++    const body = await getChar(env.DB, state.slot, ch, clampInt(url.searchParams.get('vocab_limit'), 40, 1, 100), clampInt(url.searchParams.get('vocab_offset'), 0, 0, 100000), canto);
+     return { body };
+   }
+   throw new HttpError(404, 'not_found', 'Unknown endpoint.');
+@@ -102,7 +103,7 @@ export default {
+ 
+       const state = await getState(env);
+       const cache = caches.default;
+-      const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}_v=2-${state.sha256.slice(0, 12)}${state.slot}`);
++      const key = new Request(`${url.origin}${url.pathname}${url.search}${url.search ? '&' : '?'}_v=4-${state.sha256.slice(0, 12)}${state.slot}`);
+       const hit = await cache.match(key);
+       if (hit) {
+         const res = new Response(hit.body, hit);
+@@ -113,7 +114,9 @@ export default {
+ 
+       const { body } = await route(request, env, state);
+       await labelDialects(env.DB, state.slot, body);
+-      const res = json(body, 200, { 'cache-control': 'public, max-age=300', 'x-cache': 'MISS' });
++      if (state.canto) await fillJyutping(env.DB, state.slot, body);
++      const shown = url.searchParams.get('canto') === '0' ? hideCantonese(body) : body;
++      const res = json(shown, 200, { 'cache-control': 'public, max-age=300', 'x-cache': 'MISS' });
+       const stored = new Response(res.clone().body, res);
+       stored.headers.set('cache-control', 'public, max-age=86400');
+       ctx.waitUntil(cache.put(key, stored));
+diff --git a/src/queries.js b/src/queries.js
+index b48ee04..d522f04 100644
+--- a/src/queries.js
++++ b/src/queries.js
+@@ -49,14 +49,16 @@ export function mergeGroups(groups, limit) {
+ const cantoSlots = (limit) => Math.ceil(limit / 4);
+ 
+ // Keeps some places for Cantonese words, then lists every Mandarin result before them.
+-function ranked(groups, cantonese, limit) {
++function ranked(all, extras, limit, show) {
++  const groups = show ? all : all.map((g) => ({ ...g, rows: g.rows.filter((r) => r.weight < 2) }));
++  const cantonese = show ? extras : [];
+   const main = mergeGroups(groups, limit);
+   const ids = new Set(main.map((e) => e.id));
+   const extra = cantonese.filter((r) => !ids.has(r.id)).map((r) => mapEntry(r, 'cantonese'));
+   return [...main.slice(0, limit - extra.length), ...extra].sort((a, b) => !!a.cantonese - !!b.cantonese);
+ }
+ 
+-export async function search(db, slot, rawQuery, limit, canto) {
++export async function search(db, slot, rawQuery, limit, canto, show = true) {
+   const q = rawQuery.normalize('NFC').trim().replace(/\s+/g, ' ');
+   const t = tables(slot);
+   if (!q) return { query: q, mode: 'empty', results: [] };
+@@ -85,7 +87,7 @@ export async function search(db, slot, rawQuery, limit, canto) {
+     const [exact, prefix] = single ? [sets[0]] : sets;
+     const groups = [{ rows: exact.results, match: 'exact' }];
+     if (prefix) groups.push({ rows: prefix.results, match: 'prefix' });
+-    return { query: q, mode: 'hanzi', results: ranked(groups, sets.at(-1).results, limit) };
++    return { query: q, mode: 'hanzi', results: ranked(groups, sets.at(-1).results, limit, show) };
+   }
+ 
+   const stmts = [];
+@@ -143,7 +145,7 @@ export async function search(db, slot, rawQuery, limit, canto) {
+   const all = sets.map((s, i) => ({ rows: s.results, match: labels[i] }));
+   const groups = all.filter((g) => g.match !== 'cantonese-english');
+   const extra = all.find((g) => g.match === 'cantonese-english')?.rows ?? [];
+-  return { query: q, mode: 'latin', results: ranked(groups, extra, limit) };
++  return { query: q, mode: 'latin', results: ranked(groups, extra, limit, show) };
+ }
+ 
+ export async function getWord(db, slot, text) {
+@@ -175,7 +177,8 @@ export async function getWord(db, slot, text) {
+   };
+ }
+ 
+-export async function getChar(db, slot, ch, vocabLimit, vocabOffset) {
++export async function getChar(db, slot, ch, vocabLimit, vocabOffset, canto = true) {
++  const maxRank = canto ? 1000 : 200; // Cantonese words have ranks of 200 and up
+   const t = tables(slot);
+   const [entries, vocab, total] = await db.batch([
+     db.prepare(`SELECT ${COLS} FROM ${t.entries} WHERE len = 1 AND (simplified = ?1 OR traditional = ?1) ORDER BY weight, id`).bind(ch),
+@@ -183,10 +186,10 @@ export async function getChar(db, slot, ch, vocabLimit, vocabOffset) {
+       .prepare(
+         `SELECT e.* FROM ${t.chars} ci
+          JOIN ${t.entries} e ON e.id = ci.entry_id
+-         WHERE ci.ch = ?1 ORDER BY ci.rank, ci.entry_id LIMIT ?2 OFFSET ?3`,
++         WHERE ci.ch = ?1 AND ci.rank < ?4 ORDER BY ci.rank, ci.entry_id LIMIT ?2 OFFSET ?3`,
+       )
+-      .bind(ch, vocabLimit, vocabOffset),
+-    db.prepare(`SELECT COUNT(*) AS n FROM ${t.chars} WHERE ch = ?1`).bind(ch),
++      .bind(ch, vocabLimit, vocabOffset, maxRank),
++    db.prepare(`SELECT COUNT(*) AS n FROM ${t.chars} WHERE ch = ?1 AND rank < ?2`).bind(ch, maxRank),
+   ]);
+   const mapped = entries.results.map((r) => mapEntry(r));
+   const forms = new Set();
+diff --git a/web/char.html b/web/char.html
+index a86197e..b619432 100644
+--- a/web/char.html
++++ b/web/char.html
+@@ -47,6 +47,7 @@
+ 				by <a href="https://yux.one" target="_blank" rel="noopener noreferrer">yux</a>
+ 			</p>
+ 		</footer>
++		<script src="/js/options.js"></script>
+ 		<script src="/vendor/bootstrap.bundle.min.js"></script>
+ 		<script src="/vendor/hanzi-writer.min.js"></script>
+ 		<script type="module" src="/js/char.js"></script>
+diff --git a/web/index.html b/web/index.html
+index 3712ae4..d70c122 100644
+--- a/web/index.html
++++ b/web/index.html
+@@ -46,6 +46,7 @@
+ 				by <a href="https://yux.one" target="_blank" rel="noopener noreferrer">yux</a>
+ 			</p>
+ 		</footer>
++		<script src="/js/options.js"></script>
+ 		<script src="/vendor/bootstrap.bundle.min.js"></script>
+ 		<script type="module" src="/js/home.js"></script>
+ 	</body>
+diff --git a/web/js/api.js b/web/js/api.js
+index 19c5858..b6ce7e5 100644
+--- a/web/js/api.js
++++ b/web/js/api.js
+@@ -1,5 +1,5 @@
+ async function getJson(path) {
+-  const response = await fetch(path);
++  const response = await fetch(window.showCantonese === false ? path + (path.includes('?') ? '&' : '?') + 'canto=0' : path);
+   const data = await response.json().catch(() => ({}));
+   if (!response.ok) throw new Error(data.message || 'Could not reach the dictionary service.');
+   return data;
+diff --git a/web/js/panel.js b/web/js/panel.js
+index 90b6095..be35ced 100644
+--- a/web/js/panel.js
++++ b/web/js/panel.js
+@@ -1,4 +1,4 @@
+-import { esc, charLink, definitionList, vocabList, jyut } from './ui.js';
++import { esc, charLink, definitionList, vocabList, jyut, mainReading } from './ui.js';
+ import { getChar } from './api.js';
+ import { startWriter } from './writer.js';
+ 
+@@ -8,7 +8,7 @@ export function charPanelHtml({ char, entries, inWord = false }) {
+         .map(
+           (entry) => `
+             <div class="reading card mb-2">
+-              <div class="pinyin card-header fs-5 fw-semibold text-primary">${esc(entry.pinyin)}${jyut(entry)}</div>
++              <div class="pinyin card-header fs-5 fw-semibold text-primary">${mainReading(entry)}${jyut(entry)}</div>
+               ${definitionList(entry.definitions)}
+             </div>`,
+         )
+diff --git a/web/js/text-tools.js b/web/js/text-tools.js
+index 0b7c7dd..c2f8597 100644
+--- a/web/js/text-tools.js
++++ b/web/js/text-tools.js
+@@ -15,7 +15,7 @@ async function callInChunks(path, text, params = {}) {
+   const replies = [];
+   for (const q of chunks(text)) {
+     if (!q.trim()) continue;
+-    const res = await fetch(`${path}?${new URLSearchParams({ q, ...params })}`);
++    const res = await fetch(`${path}?${new URLSearchParams({ q, ...params, ...(window.showCantonese === false && { canto: 0 }) })}`);
+     const data = await res.json();
+     if (!res.ok) throw new Error(data.message || 'The request failed.');
+     replies.push(data);
+diff --git a/web/js/ui.js b/web/js/ui.js
+index ee64613..79843ab 100644
+--- a/web/js/ui.js
++++ b/web/js/ui.js
+@@ -31,9 +31,19 @@ function dialectBadge({ dialect, cantonese }) {
+   return ` <span class="badge text-bg-secondary">Mandarin &amp; Cantonese${note}</span>`;
+ }
+ 
++// Cantonese-only words lead with Jyutping; everything else leads with pinyin.
++const cantoneseFirst = (entry) => entry.dialect === 'only' && !!entry.jyutping;
++
++export function mainReading(entry) {
++  return esc(cantoneseFirst(entry) ? entry.jyutping : entry.pinyin);
++}
++
+ export function jyut(entry) {
+-  const reading = entry.jyutping ? ` <span class="small text-body-secondary" title="Cantonese (Jyutping)">粵 ${esc(entry.jyutping)}</span>` : '';
+-  return reading + dialectBadge(entry);
++  let small = '';
++  const grey = (label, title, text) => ` <span class="small text-body-secondary" title="${title}">${label} ${esc(text)}</span>`;
++  if (cantoneseFirst(entry)) small = grey('普', 'Mandarin (Pinyin)', entry.pinyin);
++  else if (entry.jyutping) small = grey(entry.jyutpingGuess ? '粵 ≈' : '粵', 'Cantonese (Jyutping)', entry.jyutping);
++  return small + dialectBadge(entry);
+ }
+ 
+ export function entryCard(entry, { link = true } = {}) {
+@@ -47,7 +57,7 @@ export function entryCard(entry, { link = true } = {}) {
+       <div class="card-body d-flex flex-wrap align-items-baseline gap-3">
+         ${link ? `<a href="${entryLink(entry)}" class="link-body-emphasis link-underline-opacity-0">${hanzi}</a>` : hanzi}
+         ${traditional}
+-        <span class="pinyin fs-5 text-primary">${esc(entry.pinyin)}</span>${jyut(entry)}
++        <span class="pinyin fs-5 text-primary">${mainReading(entry)}</span>${jyut(entry)}
+       </div>
+       ${definitionList(entry.definitions)}
+     </div>`;
+@@ -61,7 +71,7 @@ export function vocabList(items) {
+         <a href="${entryLink(entry)}" class="list-group-item list-group-item-action">
+           <div class="d-flex flex-wrap align-items-baseline gap-3">
+             <span class="hanzi fs-5" lang="zh-Hans">${esc(entry.simplified)}${traditional}</span>
+-            <span class="pinyin text-primary">${esc(entry.pinyin)}</span>${jyut(entry)}
++            <span class="pinyin text-primary">${mainReading(entry)}</span>${jyut(entry)}
+           </div>
+           <div class="small text-body-secondary">${esc(entry.definitions.slice(0, 3).join('; '))}</div>
+         </a>`;
+diff --git a/web/tools/chinese-input.html b/web/tools/chinese-input.html
+index 36fa7bf..4851d48 100644
+--- a/web/tools/chinese-input.html
++++ b/web/tools/chinese-input.html
+@@ -48,6 +48,7 @@
+ 				by <a href="https://yux.one" target="_blank" rel="noopener noreferrer">yux</a>
+ 			</p>
+ 		</footer>
++		<script src="/js/options.js"></script>
+ 		<script src="/vendor/bootstrap.bundle.min.js"></script>
+ 		<script src="/vendor/ime.js"></script>
+ 		<script>
+diff --git a/web/tools/convert-pinyin.html b/web/tools/convert-pinyin.html
+index 67701f1..6851a48 100644
+--- a/web/tools/convert-pinyin.html
++++ b/web/tools/convert-pinyin.html
+@@ -56,6 +56,7 @@
+ 				by <a href="https://yux.one" target="_blank" rel="noopener noreferrer">yux</a>
+ 			</p>
+ 		</footer>
++        <script src="/js/options.js"></script>
+         <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+         <script src="/js/text-tools.js"></script>
+         <script>
+diff --git a/web/tools/convert-st.html b/web/tools/convert-st.html
+index aa62954..cad115c 100644
+--- a/web/tools/convert-st.html
++++ b/web/tools/convert-st.html
+@@ -56,6 +56,7 @@
+ 				by <a href="https://yux.one" target="_blank" rel="noopener noreferrer">yux</a>
+ 			</p>
+ 		</footer>
++        <script src="/js/options.js"></script>
+         <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+         <script src="/js/text-tools.js"></script>
+         <script>
+diff --git a/web/word.html b/web/word.html
+index 89784e7..091c9da 100644
+--- a/web/word.html
++++ b/web/word.html
+@@ -47,6 +47,7 @@
+ 				by <a href="https://yux.one" target="_blank" rel="noopener noreferrer">yux</a>
+ 			</p>
+ 		</footer>
++		<script src="/js/options.js"></script>
+ 		<script src="/vendor/bootstrap.bundle.min.js"></script>
+ 		<script src="/vendor/hanzi-writer.min.js"></script>
+ 		<script type="module" src="/js/word.js"></script>

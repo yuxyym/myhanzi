@@ -1,5 +1,5 @@
 async function getJson(path) {
-  const response = await fetch(path);
+  const response = await fetch(window.showCantonese === false ? path + (path.includes('?') ? '&' : '?') + 'canto=0' : path);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.message || 'Could not reach the dictionary service.');
   return data;

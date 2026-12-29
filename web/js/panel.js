@@ -1,4 +1,4 @@
-import { esc, charLink, definitionList, vocabList } from './ui.js';
+import { esc, charLink, definitionList, vocabList, jyut, mainReading } from './ui.js';
 import { getChar } from './api.js';
 import { startWriter } from './writer.js';
 
@@ -8,7 +8,7 @@ export function charPanelHtml({ char, entries, inWord = false }) {
         .map(
           (entry) => `
             <div class="reading card mb-2">
-              <div class="pinyin card-header fs-5 fw-semibold text-primary">${esc(entry.pinyin)}</div>
+              <div class="pinyin card-header fs-5 fw-semibold text-primary">${mainReading(entry)}${jyut(entry)}</div>
               ${definitionList(entry.definitions)}
             </div>`,
         )

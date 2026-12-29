@@ -14,10 +14,10 @@ export function buildSlotSql(entries, slot) {
   for (const rows of chunk(entries, 100)) {
     const values = rows.map(
       (e) =>
-        `(${e.id},${q(e.traditional)},${q(e.simplified)},${q(e.pinyin)},${q(e.pinyin_plain)},${q(e.pinyin_tone)},${q(e.definitions.join('\n'))},${e.len},${e.weight})`,
+        `(${e.id},${q(e.traditional)},${q(e.simplified)},${q(e.pinyin)},${q(e.pinyin_plain)},${q(e.pinyin_tone)},${q(e.definitions.join('\n'))},${e.len},${e.weight},${q(e.jyutping)},${q(e.jp_plain)},${q(e.jp_tone)})`,
     );
     out.push(
-      `INSERT INTO ${t.entries}(id,traditional,simplified,pinyin,pinyin_plain,pinyin_tone,definitions,len,weight) VALUES ${values.join(',')};`,
+      `INSERT INTO ${t.entries}(id,traditional,simplified,pinyin,pinyin_plain,pinyin_tone,definitions,len,weight,jyutping,jp_plain,jp_tone) VALUES ${values.join(',')};`,
     );
     const ftsValues = rows.map((e) => `(${e.id},${q(e.definitions.join('\n'))})`);
     out.push(`INSERT INTO ${t.fts}(rowid,definitions) VALUES ${ftsValues.join(',')};`);

@@ -15,7 +15,7 @@ async function callInChunks(path, text, params = {}) {
   const replies = [];
   for (const q of chunks(text)) {
     if (!q.trim()) continue;
-    const res = await fetch(`${path}?${new URLSearchParams({ q, ...params })}`);
+    const res = await fetch(`${path}?${new URLSearchParams({ q, ...params, ...(window.showCantonese === false && { canto: 0 }) })}`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.message || 'The request failed.');
     replies.push(data);
