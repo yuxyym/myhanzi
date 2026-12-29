@@ -1,6 +1,7 @@
 import { getWord } from './api.js';
-import { param, esc, charLink, entryCard, showLoading, showError, showReleaseInfo } from './ui.js';
+import { param, esc, charLink, entryCard, showLoading, showError, showReleaseInfo, wordLink } from './ui.js';
 import { charPanelHtml, activatePanel } from './panel.js';
+import { loadComments } from './comments.js';
 
 const MAX_PANELS = 12;
 const output = document.getElementById('content');
@@ -29,6 +30,8 @@ async function loadWord() {
 
     output.innerHTML = entries + (panels ? `<h2 class="h4 mt-4 mb-3">Characters</h2>${panels}${more}` : '');
     output.querySelectorAll('.char-panel').forEach((panel) => activatePanel(panel));
+
+    loadComments(text, wordLink(text));
   } catch (err) {
     showError(output, err.message);
   }
